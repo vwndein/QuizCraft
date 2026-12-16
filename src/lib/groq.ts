@@ -1,8 +1,32 @@
 import Groq from "groq-sdk";
 
-const groq = new Groq({
-  apiKey: process.env.GROQ_API_KEY,
-});
+let groqClient: Groq | null = null;
+
+// Created on first use, so a missing key fails the request with a clear
+// message instead of crashing every route that imports this module.
+function getGroq() {
+  if (!process.env.GROQ_API_KEY) {
+    throw new Error("GROQ_API_KEY is not set");
+  }
+  groqClient ??= new Groq({ apiKey: process.env.GROQ_API_KEY });
+  return groqClient;
+}
+
+// Groq retires models from time to time; set GROQ_MODEL to switch without a
+// code change. See https://console.groq.com/docs/models
+const DEFAULT_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
+
+function parseJson(res: string): unknown {
+  try {
+    return JSON.parse(res);
+  } catch {
+    // Common model mistakes: unquoted keys, or extra text around the JSON.
+    let fixed = res.replace(/\{(\w+):/g, '{"$1":').replace(/,\s*(\w+):/g, ', "$1":');
+    const jsonMatch = fixed.match(/\[[\s\S]*\]|\{[\s\S]*\}/);
+    if (jsonMatch) fixed = jsonMatch[0];
+    return JSON.parse(fixed);
+  }
+}
 
 interface OutputFormat {
   [key: string]: string | string[] | OutputFormat;
@@ -21,7 +45,7 @@ export async function strict_output(
   output_format: OutputFormat,
   default_category: string = "",
   output_value_only: boolean = false,
-  model: string = "llama-3.3-70b-versatile",
+  model: string = DEFAULT_MODEL,
   temperature: number = 1,
   num_tries: number = 3,
   verbose: boolean = false
@@ -58,7 +82,7 @@ export async function strict_output(
     output_format_prompt += `\n\nIMPORTANT: Respond ONLY with valid JSON. All keys and string values MUST be wrapped in double quotes. No markdown, no backticks, no explanations. Example: [{"key": "value"}]`;
 
     try {
-      const chatCompletion = await groq.chat.completions.create({
+      const chatCompletion = await getGroq().chat.completions.create({
         messages: [
           {
             role: "system",
@@ -71,7 +95,12 @@ export async function strict_output(
         ],
         model: model,
         temperature: temperature,
-        max_tokens: 2048,
+        // gpt-oss models think before answering, and the thinking counts
+        // towards this limit: keep it low and leave room for the answer.
+        max_completion_tokens: 8192,
+        ...(model.startsWith("openai/gpt-oss")
+          ? { reasoning_effort: "low" as const }
+          : {}),
         response_format: { type: "json_object" },
       });
 
@@ -80,17 +109,6 @@ export async function strict_output(
       // Clean up response - remove markdown code blocks
       res = res.replace(/```json\n?/g, "").replace(/```\n?/g, "");
       res = res.trim();
-
-      // Fix missing quotes around keys (common Groq issue)
-      // Pattern: {key: -> {"key":
-      res = res.replace(/\{(\w+):/g, '{"$1":');
-      res = res.replace(/,\s*(\w+):/g, ', "$1":');
-
-      // Find JSON in response (in case there's extra text)
-      const jsonMatch = res.match(/\[[\s\S]*\]|\{[\s\S]*\}/);
-      if (jsonMatch) {
-        res = jsonMatch[0];
-      }
 
       if (verbose) {
         console.log(
@@ -104,14 +122,14 @@ export async function strict_output(
       let output: OutputValue[];
 
       try {
-        const parsed = JSON.parse(res);
+        const parsed = parseJson(res) as { data?: unknown };
         // If response has "data" key (for arrays), extract it
-        if (parsed.data && Array.isArray(parsed.data)) {
-          output = parsed.data;
+        if (parsed && Array.isArray(parsed.data)) {
+          output = parsed.data as OutputValue[];
         } else if (Array.isArray(parsed)) {
-          output = parsed;
+          output = parsed as OutputValue[];
         } else {
-          output = [parsed];
+          output = [parsed as OutputValue];
         }
       } catch (parseError) {
         console.error("JSON Parse Error:", parseError);
@@ -119,13 +137,6 @@ export async function strict_output(
         throw new Error(`Failed to parse JSON: ${res.substring(0, 200)}...`);
       }
 
-      if (list_input) {
-        if (!Array.isArray(output)) {
-          throw new Error("Output format not in an array of json");
-        }
-      } else {
-        output = [output as OutputValue];
-      }
 
       for (let index = 0; index < output.length; index++) {
         const currentOutput = output[index] as { [key: string]: OutputValue };
@@ -135,7 +146,11 @@ export async function strict_output(
             continue;
           }
 
-          if (!(key in currentOutput)) {
+          if (
+            typeof currentOutput !== "object" ||
+            currentOutput === null ||
+            !(key in currentOutput)
+          ) {
             throw new Error(`${key} not in json output`);
           }
 
@@ -168,10 +183,15 @@ export async function strict_output(
       return list_input ? output : output[0];
     } catch (e: unknown) {
       const error = e as Error;
-      error_msg = `\n\nResult: ${error.message}\n\nError message: ${error.message}`;
+      error_msg = `\n\nYour previous answer was invalid. Error message: ${error.message}`;
       console.log("An exception occurred:", error);
 
-      if (i === num_tries - 1) {
+      // A request the API rejects (bad key, unknown model...) will not
+      // succeed on retry; rate limits and server errors might.
+      const status = e instanceof Groq.APIError ? e.status : undefined;
+      const isPermanent =
+        status != null && status >= 400 && status < 500 && status !== 429;
+      if (isPermanent || i === num_tries - 1) {
         throw error;
       }
     }

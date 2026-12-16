@@ -22,10 +22,13 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Game not found" }, { status: 404 });
     }
 
-    await prisma.game.update({
-      where: { id: gameId },
-      data: { timeEnded: new Date() },
-    });
+    // Keep the first end time if the request is sent twice.
+    if (game.timeEnded == null) {
+      await prisma.game.update({
+        where: { id: gameId },
+        data: { timeEnded: new Date() },
+      });
+    }
 
     return NextResponse.json({ success: true });
   } catch (error) {

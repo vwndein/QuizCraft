@@ -4,11 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
 import { History } from "lucide-react";
 import { useRouter } from "next/navigation";
 
-type Props = {
-  children?: React.ReactNode;
-};
-
-const HistoryCard = (children: Props) => {
+const HistoryCard = () => {
   const router = useRouter();
 
   return (

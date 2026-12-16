@@ -4,20 +4,7 @@ import { quizCreationSchema } from "@/schemas/form/quiz";
 import { ZodError } from "zod";
 import prisma from "@/lib/db";
 import { generateQuestions } from "@/lib/generate-questions";
-
-/* ===== TYPES ===== */
-type McqQuestion = {
-  question: string;
-  answer: string;
-  option1: string;
-  option2: string;
-  option3: string;
-};
-
-type OpenQuestion = {
-  question: string;
-  answer: string;
-};
+import { shuffle } from "@/lib/utils";
 
 export async function POST(req: Request) {
   try {
@@ -30,66 +17,42 @@ export async function POST(req: Request) {
     const body = await req.json();
     const { amount, topic, type } = quizCreationSchema.parse(body);
 
-    // 1️⃣ Create game
+    // Generate the questions before creating the game, so a failed AI call
+    // does not leave an empty game in the user's history.
+    const questionData =
+      type === "mcq"
+        ? (await generateQuestions({ amount, topic, type })).map((q) => ({
+            question: q.question,
+            answer: q.answer,
+            options: shuffle([q.answer, q.option1, q.option2, q.option3]),
+            questionType: "mcq" as const,
+          }))
+        : (await generateQuestions({ amount, topic, type })).map((q) => ({
+            question: q.question,
+            answer: q.answer,
+            questionType: "open_ended" as const,
+          }));
+
     const game = await prisma.game.create({
       data: {
         gameType: type,
         timeStarted: new Date(),
         userId: session.user.id,
         topic,
+        questions: { create: questionData },
       },
     });
 
-    // 2️⃣ Generate questions
-    const questions = await generateQuestions({ amount, topic, type });
-
-    if (!Array.isArray(questions)) {
-      throw new Error("Invalid questions response");
-    }
-
-    // 3️⃣ Save questions
-    if (type === "mcq") {
-      const manyData = (questions as McqQuestion[]).map((q) => {
-        const options = [q.answer, q.option1, q.option2, q.option3].sort(
-          () => Math.random() - 0.5
-        );
-
-        return {
-          question: q.question,
-          answer: q.answer,
-          options,
-          gameId: game.id,
-          questionType: "mcq" as const,
-        };
-      });
-
-      await prisma.question.createMany({ data: manyData });
-    }
-
-    if (type === "open_ended") {
-      const manyData = (questions as OpenQuestion[]).map((q) => ({
-        question: q.question,
-        answer: q.answer,
-        gameId: game.id,
-        questionType: "open_ended" as const,
-      }));
-
-      await prisma.question.createMany({ data: manyData });
-    }
-
-    // 4️⃣ SUCCESS
     return NextResponse.json({ gameId: game.id });
   } catch (error) {
-    console.error("/api/game error:", error);
-
     if (error instanceof ZodError) {
       return NextResponse.json({ error: error.issues }, { status: 400 });
     }
 
+    console.error("/api/game error:", error);
     return NextResponse.json(
       {
-        error: "Internal Server Error",
-        message: error instanceof Error ? error.message : "Unknown error",
+        error: "Could not generate the quiz. Please try again.",
       },
       { status: 500 }
     );

@@ -8,7 +8,7 @@ import {
   CardHeader,
   CardTitle,
 } from "./ui/card";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { quizCreationSchema } from "@/schemas/form/quiz";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -19,20 +19,23 @@ import {
   FormField,
   FormItem,
   FormLabel,
+  FormMessage,
 } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { BookOpen, CopyCheck } from "lucide-react";
-import { Separator } from "./ui/separator";
+import { BookOpen, CopyCheck, Loader2 } from "lucide-react";
 import { useMutation } from "@tanstack/react-query";
 import axios from "axios";
 import { useRouter } from "next/navigation";
-import { GameType } from "@prisma/client";
+import type { GameType } from "@prisma/client";
+import { useToast } from "@/hooks/use-toast";
+import { getErrorMessage } from "@/lib/utils";
 
 type InputType = z.infer<typeof quizCreationSchema>;
 
 type Props = {
   fromQuizMe?: boolean;
+  initialTopic?: string;
   suggestedDefaults?: {
     topic: string;
     type: GameType;
@@ -40,49 +43,72 @@ type Props = {
   } | null;
 };
 
-const QuizCreation = ({ fromQuizMe = false, suggestedDefaults }: Props) => {
+const QuizCreation = ({
+  fromQuizMe = false,
+  initialTopic,
+  suggestedDefaults,
+}: Props) => {
   const router = useRouter();
+  const { toast } = useToast();
 
   const { mutate, isPending } = useMutation({
     mutationFn: async (input: InputType) => {
-      const res = await axios.post("/api/game", input);
+      const res = await axios.post<{ gameId: string }>("/api/game", input);
       return res.data;
     },
   });
+
+  // Stays true after success while the play page loads.
+  const [isRedirecting, setIsRedirecting] = React.useState(false);
+  const isBusy = isPending || isRedirecting;
 
   const form = useForm<InputType>({
     resolver: zodResolver(quizCreationSchema),
     defaultValues: {
       amount: suggestedDefaults?.amount ?? 3,
-      topic: suggestedDefaults?.topic ?? "",
+      topic: initialTopic ?? suggestedDefaults?.topic ?? "",
       type: suggestedDefaults?.type ?? "open_ended",
     },
   });
 
+  const type = useWatch({ control: form.control, name: "type" });
+
   function onSubmit(input: InputType) {
     mutate(input, {
       onSuccess: ({ gameId }) => {
-        if (input.type === "open_ended") {
-          router.push(`/play/open-ended/${gameId}`);
-        } else {
-          router.push(`/play/mcq/${gameId}`);
-        }
+        setIsRedirecting(true);
+        router.push(
+          input.type === "open_ended"
+            ? `/play/open-ended/${gameId}`
+            : `/play/mcq/${gameId}`
+        );
+      },
+      onError: (error) => {
+        toast({
+          title: "Could not create the quiz",
+          description: getErrorMessage(
+            error,
+            "Something went wrong. Please try again."
+          ),
+          variant: "destructive",
+        });
       },
     });
   }
 
+  const description =
+    fromQuizMe && suggestedDefaults
+      ? `Suggested from your history: ${suggestedDefaults.topic}`
+      : fromQuizMe
+        ? "No quiz history yet — choose a topic to get started"
+        : "Choose a topic";
+
   return (
-    <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2">
+    <div className="absolute w-[90vw] max-w-md -translate-x-1/2 -translate-y-1/2 top-1/2 left-1/2">
       <Card>
         <CardHeader>
           <CardTitle className="text-2xl font-bold">Quiz Creation</CardTitle>
-          <CardDescription>
-            {fromQuizMe && suggestedDefaults
-              ? `Suggested from your history: ${suggestedDefaults.topic}`
-              : fromQuizMe
-                ? "No quiz history yet — choose a topic to get started"
-                : "Choose a topic"}
-          </CardDescription>
+          <CardDescription>{description}</CardDescription>
         </CardHeader>
 
         <CardContent>
@@ -95,9 +121,14 @@ const QuizCreation = ({ fromQuizMe = false, suggestedDefaults }: Props) => {
                   <FormItem>
                     <FormLabel>Topic</FormLabel>
                     <FormControl>
-                      <Input placeholder="React, AI, Math..." {...field} />
+                      <Input
+                        placeholder="React, World History, Algebra..."
+                        disabled={isBusy}
+                        {...field}
+                      />
                     </FormControl>
                     <FormDescription>Enter the quiz topic</FormDescription>
+                    <FormMessage />
                   </FormItem>
                 )}
               />
@@ -113,12 +144,14 @@ const QuizCreation = ({ fromQuizMe = false, suggestedDefaults }: Props) => {
                         type="number"
                         min={1}
                         max={10}
+                        disabled={isBusy}
                         {...field}
-                        onChange={(e) =>
-                          form.setValue("amount", Number(e.target.value))
-                        }
+                        value={Number.isNaN(field.value) ? "" : field.value}
+                        onChange={(e) => field.onChange(e.target.valueAsNumber)}
                       />
                     </FormControl>
+                    <FormDescription>Between 1 and 10</FormDescription>
+                    <FormMessage />
                   </FormItem>
                 )}
               />
@@ -127,34 +160,29 @@ const QuizCreation = ({ fromQuizMe = false, suggestedDefaults }: Props) => {
                 <Button
                   type="button"
                   className="w-1/2 rounded-none rounded-l-lg"
-                  variant={
-                    form.watch("type") === "mcq" ? "default" : "secondary"
-                  }
+                  variant={type === "mcq" ? "default" : "secondary"}
+                  disabled={isBusy}
                   onClick={() => form.setValue("type", "mcq")}
                 >
-                  <CopyCheck className="h-4 w-4 mr-2" />
+                  <CopyCheck className="w-4 h-4 mr-2" />
                   Multiple Choice
                 </Button>
-
-                <Separator orientation="vertical" />
 
                 <Button
                   type="button"
                   className="w-1/2 rounded-none rounded-r-lg"
-                  variant={
-                    form.watch("type") === "open_ended"
-                      ? "default"
-                      : "secondary"
-                  }
+                  variant={type === "open_ended" ? "default" : "secondary"}
+                  disabled={isBusy}
                   onClick={() => form.setValue("type", "open_ended")}
                 >
-                  <BookOpen className="h-4 w-4 mr-2" />
+                  <BookOpen className="w-4 h-4 mr-2" />
                   Open Ended
                 </Button>
               </div>
 
-              <Button disabled={isPending} type="submit">
-                Create Quiz
+              <Button disabled={isBusy} type="submit" className="w-full">
+                {isBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+                {isBusy ? "Generating questions..." : "Create Quiz"}
               </Button>
             </form>
           </Form>

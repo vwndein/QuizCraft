@@ -9,7 +9,7 @@ import {
   CardHeader,
   CardTitle,
 } from "../ui/card";
-import { formatGameType, GameStats } from "@/lib/game-stats";
+import { formatGameType, GameStats, getPlayUrl } from "@/lib/game-stats";
 
 export type RecentGame = Game & { stats: GameStats };
 
@@ -25,7 +25,12 @@ const RecentActivities = ({ games, totalCount }: Props) => {
         <CardTitle className="text-2xl font-bold">Recent Activities</CardTitle>
         <CardDescription>
           You have played a total of {totalCount} quiz
-          {totalCount !== 1 ? "zes" : ""}.
+          {totalCount !== 1 ? "zes" : ""}.{" "}
+          {totalCount > 0 && (
+            <Link href="/history" className="underline underline-offset-4">
+              See all
+            </Link>
+          )}
         </CardDescription>
       </CardHeader>
       <CardContent className="max-h-[580px] overflow-y-auto space-y-3">
@@ -37,7 +42,11 @@ const RecentActivities = ({ games, totalCount }: Props) => {
           games.map((game) => (
             <Link
               key={game.id}
-              href="/history"
+              href={
+                game.stats.isComplete
+                  ? `/statistics/${game.id}`
+                  : getPlayUrl(game)
+              }
               className="block p-3 rounded-lg border hover:bg-accent transition-colors"
             >
               <div className="flex items-center justify-between">

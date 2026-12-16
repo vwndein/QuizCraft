@@ -1,55 +1,55 @@
+"use client";
 import React from "react";
-import keyword_extractor from "keyword-extractor";
+import { AnswerPart } from "@/lib/blanks";
 
 type Props = {
-  answer: string;
-  setBlankAnswer: React.Dispatch<React.SetStateAction<string>>;
+  parts: AnswerPart[];
+  values: string[];
+  onChange: (values: string[]) => void;
+  disabled?: boolean;
 };
 
-const blank = "_____";
+const BlankAnswerInput = ({ parts, values, onChange, disabled }: Props) => {
+  const firstInputRef = React.useRef<HTMLInputElement>(null);
 
-const BlankAnswerInput = ({ answer, setBlankAnswer }: Props) => {
-  const keywords = React.useMemo(() => {
-    const words = keyword_extractor.extract(answer, {
-      language: "english",
-      remove_digits: true,
-      return_changed_case: false,
-      remove_duplicates: false,
-    });
-    // mix the keywords and pick 2
-    const shuffled = words.sort(() => 0.5 - Math.random());
-    return shuffled.slice(0, 2);
-  }, [answer]);
+  // Focus the first blank whenever a new question appears.
+  React.useEffect(() => {
+    firstInputRef.current?.focus();
+  }, [parts]);
 
-  const answerWithBlanks = React.useMemo(() => {
-    const answerWithBlanks = keywords.reduce((acc, curr) => {
-      return acc.replaceAll(curr, blank);
-    }, answer);
-    setBlankAnswer(answerWithBlanks);
-    return answerWithBlanks;
-  }, [answer, keywords, setBlankAnswer]);
+  let blankIndex = 0;
 
   return (
     <div className="flex justify-start w-full mt-4">
-      <h1 className="text-xl font-semibold">
-        {/* replace the blanks with input elements */}
-        {answerWithBlanks.split(blank).map((part, index) => {
+      <p className="text-xl font-semibold leading-loose">
+        {parts.map((part, index) => {
+          if (part.type === "text") {
+            return <React.Fragment key={index}>{part.value}</React.Fragment>;
+          }
+          const i = blankIndex++;
+          // Size the input to the hidden word, within sensible bounds.
+          const width = Math.min(Math.max(part.answer.length, 6), 30);
           return (
-            <React.Fragment key={index}>
-              {part}
-              {index === answerWithBlanks.split(blank).length - 1 ? (
-                ""
-              ) : (
-                <input
-                  id="user-blank-input"
-                  className="text-center border-b-2 border-black dark:border-white w-28 focus:border-2 focus:border-b-4 focus:outline-none"
-                  type="text"
-                />
-              )}
-            </React.Fragment>
+            <input
+              key={index}
+              ref={i === 0 ? firstInputRef : undefined}
+              aria-label={`Blank ${i + 1}`}
+              autoComplete="off"
+              spellCheck={false}
+              disabled={disabled}
+              value={values[i] ?? ""}
+              onChange={(e) => {
+                const next = [...values];
+                next[i] = e.target.value;
+                onChange(next);
+              }}
+              style={{ width: `${width + 2}ch` }}
+              className="mx-1 text-center bg-transparent border-b-2 border-black dark:border-white focus:border-b-4 focus:outline-none disabled:opacity-60"
+              type="text"
+            />
           );
         })}
-      </h1>
+      </p>
     </div>
   );
 };

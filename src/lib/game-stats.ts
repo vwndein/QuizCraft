@@ -24,14 +24,14 @@ export function getGameStats(game: GameWithQuestions): GameStats {
     (q) => q.userAnswer != null
   ).length;
   const isComplete =
-    game.timeEnded != null || answeredCount === totalQuestions;
+    game.timeEnded != null ||
+    (totalQuestions > 0 && answeredCount === totalQuestions);
 
+  // Only a finished game has a real duration.
   const durationSeconds =
     game.timeEnded != null
       ? differenceInSeconds(game.timeEnded, game.timeStarted)
-      : isComplete
-        ? differenceInSeconds(new Date(), game.timeStarted)
-        : null;
+      : null;
 
   if (game.gameType === GameType.mcq) {
     const correctCount = game.questions.filter(
@@ -40,10 +40,6 @@ export function getGameStats(game: GameWithQuestions): GameStats {
     const wrongCount = game.questions.filter(
       (q) => q.isCorrect === false
     ).length;
-    const accuracy =
-      totalQuestions > 0
-        ? Math.round((correctCount / totalQuestions) * 100)
-        : null;
 
     return {
       isComplete,
@@ -51,7 +47,11 @@ export function getGameStats(game: GameWithQuestions): GameStats {
       totalQuestions,
       correctCount,
       wrongCount,
-      accuracy: answeredCount > 0 ? accuracy : null,
+      // Accuracy over the questions answered so far.
+      accuracy:
+        answeredCount > 0
+          ? Math.round((correctCount / answeredCount) * 100)
+          : null,
       durationSeconds,
     };
   }
@@ -76,4 +76,10 @@ export function getGameStats(game: GameWithQuestions): GameStats {
 
 export function formatGameType(type: GameType): string {
   return type === GameType.mcq ? "Multiple Choice" : "Open Ended";
+}
+
+export function getPlayUrl(game: Pick<Game, "id" | "gameType">) {
+  return game.gameType === GameType.mcq
+    ? `/play/mcq/${game.id}`
+    : `/play/open-ended/${game.id}`;
 }

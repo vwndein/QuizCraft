@@ -1,9 +1,10 @@
 "use client";
-import { cn, formatTimeDelta } from "@/lib/utils";
+import { cn, formatTimeDelta, getErrorMessage } from "@/lib/utils";
 import { Game, Question } from "@prisma/client";
 import { differenceInSeconds } from "date-fns";
 import { BarChart, ChevronRight, Loader2, Timer } from "lucide-react";
 import React from "react";
+import Link from "next/link";
 import {
   Card,
   CardDescription,
@@ -17,67 +18,104 @@ import { z } from "zod";
 import { checkAnswerSchema, endGameSchema } from "@/schemas/form/quiz";
 import axios from "axios";
 import { useToast } from "@/hooks/use-toast";
-import Link from "next/link";
 import OpenEndedPercentage from "./OpenEndedPercentage";
+import { buildBlankTemplate, fillBlankTemplate } from "@/lib/blanks";
 
 type Props = {
-  game: Game & { questions: Pick<Question, "id" | "question" | "answer">[] };
+  game: Game & {
+    questions: Pick<
+      Question,
+      "id" | "question" | "answer" | "userAnswer" | "percentageCorrect"
+    >[];
+  };
 };
 
+type CheckAnswerResponse = { percentageSimilar: number; answer: string };
+
 const OpenEnded = ({ game }: Props) => {
+  const { toast } = useToast();
   const [hasEnded, setHasEnded] = React.useState(false);
-  const [questionIndex, setQuestionIndex] = React.useState(0);
-  const [blankAnswer, setBlankAnswer] = React.useState("");
-  const [averagePercentage, setAveragePercentage] = React.useState(0);
-  const currentQuestion = React.useMemo(() => {
-    return game.questions[questionIndex];
-  }, [questionIndex, game.questions]);
+  const [questionIndex, setQuestionIndex] = React.useState(() => {
+    const index = game.questions.findIndex((q) => q.userAnswer == null);
+    return index === -1 ? 0 : index;
+  });
+  // Scores of the questions answered so far, including earlier sessions.
+  const [scores, setScores] = React.useState<number[]>(() =>
+    game.questions
+      .map((q) => q.percentageCorrect)
+      .filter((p): p is number => p != null)
+  );
+  const [blankValues, setBlankValues] = React.useState<string[]>([]);
+  const [now, setNow] = React.useState(() => new Date());
+  const [endedAt, setEndedAt] = React.useState<Date | null>(null);
+
+  const currentQuestion = game.questions[questionIndex];
+
+  const parts = React.useMemo(
+    () => (currentQuestion ? buildBlankTemplate(currentQuestion.answer) : []),
+    [currentQuestion]
+  );
+
+  const averagePercentage =
+    scores.length > 0
+      ? Math.round(scores.reduce((sum, s) => sum + s, 0) / scores.length)
+      : 0;
+
   const { mutate: endGame } = useMutation({
     mutationFn: async () => {
-      const payload: z.infer<typeof endGameSchema> = {
-        gameId: game.id,
-      };
+      const payload: z.infer<typeof endGameSchema> = { gameId: game.id };
       const response = await axios.post(`/api/endGame`, payload);
       return response.data;
     },
   });
-  const { toast } = useToast();
-  const [now, setNow] = React.useState(new Date());
+
   const { mutate: checkAnswer, isPending: isChecking } = useMutation({
-    mutationFn: async () => {
-      let filledAnswer = blankAnswer;
-      document.querySelectorAll("#user-blank-input").forEach((el) => {
-        const input = el as HTMLInputElement;
-        filledAnswer = filledAnswer.replace("_____", input.value);
-        input.value = "";
-      });
+    mutationFn: async (blanks: string[]) => {
       const payload: z.infer<typeof checkAnswerSchema> = {
         questionId: currentQuestion.id,
-        userAnswer: filledAnswer,
+        userAnswer: fillBlankTemplate(parts, blanks),
+        blanks: blanks.map((b) => b.trim()),
       };
-      const response = await axios.post(`/api/checkAnswer`, payload);
+      const response = await axios.post<CheckAnswerResponse>(
+        `/api/checkAnswer`,
+        payload
+      );
       return response.data;
     },
   });
+
   React.useEffect(() => {
-    if (!hasEnded) {
-      const interval = setInterval(() => {
-        setNow(new Date());
-      }, 1000);
-      return () => clearInterval(interval);
-    }
+    if (hasEnded) return;
+    const interval = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(interval);
   }, [hasEnded]);
 
+  const blankCount = parts.filter((p) => p.type === "blank").length;
+
   const handleNext = React.useCallback(() => {
-    checkAnswer(undefined, {
-      onSuccess: ({ percentageSimilar }) => {
+    if (isChecking || hasEnded || !currentQuestion) return;
+
+    const filled = Array.from({ length: blankCount }, (_, i) =>
+      (blankValues[i] ?? "").trim()
+    );
+    if (filled.every((value) => value === "")) {
+      toast({
+        title: "Please fill in the blank",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    checkAnswer(filled, {
+      onSuccess: ({ percentageSimilar, answer }) => {
         toast({
-          title: `Your answer is ${percentageSimilar}% similar to the correct answer`,
+          title: `Your answer is ${percentageSimilar}% similar`,
+          description: `Correct answer: ${answer}`,
         });
-        setAveragePercentage((prev) => {
-          return (prev + percentageSimilar) / (questionIndex + 1);
-        });
+        setScores((prev) => [...prev, percentageSimilar]);
+        setBlankValues([]);
         if (questionIndex === game.questions.length - 1) {
+          setEndedAt(new Date());
           endGame();
           setHasEnded(true);
           return;
@@ -85,33 +123,44 @@ const OpenEnded = ({ game }: Props) => {
         setQuestionIndex((prev) => prev + 1);
       },
       onError: (error) => {
-        console.error(error);
         toast({
-          title: "Something went wrong",
+          title: "Could not check your answer",
+          description: getErrorMessage(error, "Please try again."),
           variant: "destructive",
         });
       },
     });
-  }, [checkAnswer, questionIndex, toast, endGame, game.questions.length]);
+  }, [
+    blankCount,
+    blankValues,
+    checkAnswer,
+    currentQuestion,
+    endGame,
+    game.questions.length,
+    hasEnded,
+    isChecking,
+    questionIndex,
+    toast,
+  ]);
+
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      const key = event.key;
-      if (key === "Enter") {
+      if (event.key === "Enter" && !event.repeat) {
+        event.preventDefault();
         handleNext();
       }
     };
     document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("keydown", handleKeyDown);
-    };
+    return () => document.removeEventListener("keydown", handleKeyDown);
   }, [handleNext]);
 
   if (hasEnded) {
     return (
       <div className="absolute flex flex-col justify-center -translate-x-1/2 -translate-y-1/2 top-1/2 left-1/2">
         <div className="px-4 py-2 mt-2 font-semibold text-white bg-green-500 rounded-md whitespace-nowrap">
-          You Completed in{" "}
-          {formatTimeDelta(differenceInSeconds(now, game.timeStarted))}
+          You completed in{" "}
+          {formatTimeDelta(differenceInSeconds(endedAt ?? now, game.timeStarted))}{" "}
+          with an average score of {averagePercentage}%
         </div>
         <Link
           href={`/statistics/${game.id}`}
@@ -120,15 +169,22 @@ const OpenEnded = ({ game }: Props) => {
           View Statistics
           <BarChart className="w-4 h-4 ml-2" />
         </Link>
+        <Link
+          href="/quiz"
+          className={cn(buttonVariants({ size: "lg", variant: "outline" }), "mt-2")}
+        >
+          Play Again
+        </Link>
       </div>
     );
   }
+
+  if (!currentQuestion) return null;
 
   return (
     <div className="absolute -translate-x-1/2 -translate-y-1/2 md:w-[80vw] max-w-4xl w-[90vw] top-1/2 left-1/2">
       <div className="flex flex-row justify-between">
         <div className="flex flex-col">
-          {/* topic */}
           <p>
             <span className="text-slate-400">Topic</span> &nbsp;
             <span className="px-2 py-1 text-white rounded-lg bg-slate-800">
@@ -137,7 +193,9 @@ const OpenEnded = ({ game }: Props) => {
           </p>
           <div className="flex self-start mt-3 text-slate-400">
             <Timer className="mr-2" />
-            {formatTimeDelta(differenceInSeconds(now, game.timeStarted))}
+            <span suppressHydrationWarning>
+              {formatTimeDelta(differenceInSeconds(now, game.timeStarted))}
+            </span>
           </div>
         </div>
         <OpenEndedPercentage percentage={averagePercentage} />
@@ -151,25 +209,26 @@ const OpenEnded = ({ game }: Props) => {
             </div>
           </CardTitle>
           <CardDescription className="flex-grow text-lg">
-            {currentQuestion?.question}
+            {currentQuestion.question}
           </CardDescription>
         </CardHeader>
       </Card>
       <div className="flex flex-col items-center justify-center w-full mt-4">
         <BlankAnswerInput
-          setBlankAnswer={setBlankAnswer}
-          answer={currentQuestion.answer}
+          parts={parts}
+          values={blankValues}
+          onChange={setBlankValues}
+          disabled={isChecking}
         />
         <Button
           variant="outline"
           className="mt-4"
-          disabled={isChecking || hasEnded}
-          onClick={() => {
-            handleNext();
-          }}
+          disabled={isChecking}
+          onClick={handleNext}
         >
           {isChecking && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
-          Next <ChevronRight className="w-4 h-4 ml-2" />
+          {questionIndex + 1 === game.questions.length ? "Finish" : "Next"}
+          <ChevronRight className="w-4 h-4 ml-2" />
         </Button>
       </div>
     </div>

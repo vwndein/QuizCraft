@@ -10,25 +10,25 @@ export const metadata = {
 const QuizPage = async ({
   searchParams,
 }: {
-  searchParams: Promise<{ source?: string }>;
+  searchParams: Promise<{ source?: string; topic?: string }>;
 }) => {
   const session = await getAuthSession();
-  if (!session?.user) {
+  if (!session?.user?.id) {
     redirect("/");
   }
 
-  const { source } = await searchParams;
+  const { source, topic } = await searchParams;
   const fromQuizMe = source === "quiz-me";
 
-  const suggestedDefaults =
-    fromQuizMe && session.user.id
-      ? await getQuizMeSuggestions(session.user.id)
-      : null;
+  const suggestedDefaults = fromQuizMe
+    ? await getQuizMeSuggestions(session.user.id)
+    : null;
 
   return (
     <QuizCreation
       fromQuizMe={fromQuizMe}
       suggestedDefaults={suggestedDefaults}
+      initialTopic={typeof topic === "string" ? topic.slice(0, 50) : undefined}
     />
   );
 };

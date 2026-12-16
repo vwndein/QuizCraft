@@ -1,5 +1,3 @@
-"use client";
-
 import React from "react";
 import Link from "next/link";
 import { format } from "date-fns";
@@ -12,9 +10,10 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { formatGameType, GameStats } from "@/lib/game-stats";
+import { formatGameType, GameStats, getPlayUrl } from "@/lib/game-stats";
 import { formatTimeDelta } from "@/lib/utils";
 import {
+  BarChart,
   BookOpen,
   CheckCircle2,
   Clock,
@@ -89,20 +88,24 @@ const HistoryList = ({ games }: Props) => {
               </span>
             </div>
 
-            {!game.stats.isComplete && (
-              <Button asChild size="sm" className="mt-4">
-                <Link
-                  href={
-                    game.gameType === GameType.mcq
-                      ? `/play/mcq/${game.id}`
-                      : `/play/open-ended/${game.id}`
-                  }
-                >
-                  <Play className="w-4 h-4" />
-                  Continue Quiz
-                </Link>
-              </Button>
-            )}
+            <div className="flex flex-wrap gap-2 mt-4">
+              {!game.stats.isComplete && (
+                <Button asChild size="sm">
+                  <Link href={getPlayUrl(game)}>
+                    <Play className="w-4 h-4" />
+                    Continue Quiz
+                  </Link>
+                </Button>
+              )}
+              {game.stats.answeredCount > 0 && (
+                <Button asChild size="sm" variant="outline">
+                  <Link href={`/statistics/${game.id}`}>
+                    <BarChart className="w-4 h-4" />
+                    View Statistics
+                  </Link>
+                </Button>
+              )}
+            </div>
           </CardContent>
         </Card>
       ))}

@@ -8,18 +8,14 @@ import RecentActivities from "@/components/dashboard/RecentActivities";
 import prisma from "@/lib/db";
 import { getGameStats } from "@/lib/game-stats";
 
-type Props = {
-  children?: React.ReactNode;
-};
-
 export const metadata = {
   title: "Dashboard - QuizCraft",
   description: "Your personal dashboard for managing quizzes.",
 };
 
-const DashboardPage = async (children: Props) => {
+const DashboardPage = async () => {
   const session = await getAuthSession();
-  if (!session?.user) {
+  if (!session?.user?.id) {
     return redirect("/");
   }
 
@@ -42,6 +38,7 @@ const DashboardPage = async (children: Props) => {
   const totalCount = await prisma.game.count({
     where: { userId: session.user.id },
   });
+
 
   const recentGames = games.map((game) => ({
     ...game,

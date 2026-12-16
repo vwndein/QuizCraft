@@ -23,14 +23,21 @@ export const authOptions: NextAuthOptions = {
     strategy: "jwt",
   },
   callbacks: {
-    jwt: async ({ token }) => {
-      const db_user = await prisma.user.findFirst({
-        where: {
-          email: token.email as string,
-        },
-      });
-      if (db_user) {
-        token.id = db_user.id;
+    jwt: async ({ token, user }) => {
+      // On sign-in the adapter hands us the database user directly.
+      if (user?.id) {
+        token.id = user.id;
+        return token;
+      }
+      // Older tokens may lack the id: look it up once by email.
+      if (!token.id && token.email) {
+        const db_user = await prisma.user.findUnique({
+          where: { email: token.email },
+          select: { id: true },
+        });
+        if (db_user) {
+          token.id = db_user.id;
+        }
       }
       return token;
     },

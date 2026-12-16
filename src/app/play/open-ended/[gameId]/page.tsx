@@ -1,43 +1,29 @@
-import { redirect } from "next/navigation";
-import { getAuthSession } from "@/lib/nextauth";
-import { prisma } from "@/lib/db";
 import OpenEnded from "@/components/OpenEnded";
+import { loadPlayableGame } from "@/lib/load-game";
 
-type Props = {
-  params: {
-    gameId: string;
-  };
+export const metadata = {
+  title: "Open Ended - QuizCraft",
 };
 
 const OpenEndedPage = async ({
   params,
 }: {
-  params: { gameId: string } | Promise<{ gameId: string }>;
+  params: Promise<{ gameId: string }>;
 }) => {
-  const resolvedParams = await params;
-  const { gameId } = resolvedParams;
+  const { gameId } = await params;
 
-  const session = await getAuthSession();
-  if (!session?.user) {
-    redirect("/");
-  }
+  // The answer is needed in the browser to draw the fill-in-the-blank text.
+  const game = await loadPlayableGame(gameId, "open_ended");
 
-  if (!gameId) {
-    redirect("/quiz");
-  }
+  const questions = game.questions.map((q) => ({
+    id: q.id,
+    question: q.question,
+    answer: q.answer,
+    userAnswer: q.userAnswer,
+    percentageCorrect: q.percentageCorrect,
+  }));
 
-  const game = await prisma.game.findUnique({
-    where: { id: gameId },
-    include: {
-      questions: { select: { id: true, question: true, answer: true } },
-    },
-  });
-
-  if (!game || game.gameType !== "open_ended") {
-    redirect("/quiz");
-  }
-
-  return <OpenEnded game={game} />;
+  return <OpenEnded game={{ ...game, questions }} />;
 };
 
 export default OpenEndedPage;

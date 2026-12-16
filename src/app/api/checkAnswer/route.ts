@@ -2,51 +2,29 @@ import prisma from "@/lib/db";
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { checkAnswerSchema } from "@/schemas/form/quiz";
+import { getAuthSession } from "@/lib/nextauth";
+import { calculateSimilarity, isSameAnswer } from "@/lib/similarity";
+import { buildBlankTemplate } from "@/lib/blanks";
 
-function levenshteinDistance(a: string, b: string): number {
-  const matrix: number[][] = Array.from({ length: a.length + 1 }, () =>
-    Array(b.length + 1).fill(0)
-  );
-
-  for (let i = 0; i <= a.length; i++) matrix[i][0] = i;
-  for (let j = 0; j <= b.length; j++) matrix[0][j] = j;
-
-  for (let i = 1; i <= a.length; i++) {
-    for (let j = 1; j <= b.length; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      matrix[i][j] = Math.min(
-        matrix[i - 1][j] + 1,
-        matrix[i][j - 1] + 1,
-        matrix[i - 1][j - 1] + cost
-      );
-    }
-  }
-
-  return matrix[a.length][b.length];
-}
-
-function calculateSimilarity(userAnswer: string, correctAnswer: string): number {
-  const a = userAnswer.toLowerCase().trim();
-  const b = correctAnswer.toLowerCase().trim();
-
-  if (!a && !b) return 100;
-  if (a === b) return 100;
-
-  const maxLen = Math.max(a.length, b.length);
-  const distance = levenshteinDistance(a, b);
-  return Math.round((1 - distance / maxLen) * 100);
-}
+/** An open-ended answer counts as correct from this score up. */
+const OPEN_ENDED_PASS_MARK = 80;
 
 export async function POST(req: Request) {
   try {
+    const session = await getAuthSession();
+    if (!session?.user?.id) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     const body = await req.json();
-    const { questionId, userAnswer } = checkAnswerSchema.parse(body);
+    const { questionId, userAnswer, blanks } = checkAnswerSchema.parse(body);
 
     const question = await prisma.question.findUnique({
       where: { id: questionId },
+      include: { game: { select: { userId: true } } },
     });
 
-    if (!question) {
+    if (!question || question.game.userId !== session.user.id) {
       return NextResponse.json(
         { error: "Question not found" },
         { status: 404 }
@@ -54,36 +32,67 @@ export async function POST(req: Request) {
     }
 
     if (question.questionType === "mcq") {
-      const isCorrect =
-        question.answer.toLowerCase().trim() ===
-        userAnswer.toLowerCase().trim();
+      // Already answered (e.g. a double submit): return the stored result.
+      if (question.userAnswer != null) {
+        return NextResponse.json({
+          isCorrect: question.isCorrect === true,
+          answer: question.answer,
+          alreadyAnswered: true,
+        });
+      }
+
+      const isCorrect = isSameAnswer(question.answer, userAnswer);
 
       await prisma.question.update({
         where: { id: questionId },
         data: { userAnswer, isCorrect },
       });
 
-      return NextResponse.json({ isCorrect });
+      return NextResponse.json({ isCorrect, answer: question.answer });
     }
 
-    const percentageSimilar = calculateSimilarity(userAnswer, question.answer);
+    if (question.userAnswer != null) {
+      return NextResponse.json({
+        percentageSimilar: question.percentageCorrect ?? 0,
+        answer: question.answer,
+        alreadyAnswered: true,
+      });
+    }
+
+    // Grade each blank against the word it hides when we can; otherwise fall
+    // back to comparing the whole sentence. Grading the whole sentence would
+    // give a high score even with every blank left empty.
+    const expectedBlanks = buildBlankTemplate(question.answer).flatMap((p) =>
+      p.type === "blank" ? [p.answer] : []
+    );
+    let percentageSimilar: number;
+    if (blanks && blanks.length === expectedBlanks.length && blanks.length > 0) {
+      const scores = expectedBlanks.map((expected, i) =>
+        calculateSimilarity(blanks[i], expected)
+      );
+      percentageSimilar = Math.round(
+        scores.reduce((sum, s) => sum + s, 0) / scores.length
+      );
+    } else {
+      percentageSimilar = calculateSimilarity(userAnswer, question.answer);
+    }
 
     await prisma.question.update({
       where: { id: questionId },
       data: {
         userAnswer,
         percentageCorrect: percentageSimilar,
-        isCorrect: percentageSimilar >= 80,
+        isCorrect: percentageSimilar >= OPEN_ENDED_PASS_MARK,
       },
     });
 
-    return NextResponse.json({ percentageSimilar });
+    return NextResponse.json({ percentageSimilar, answer: question.answer });
   } catch (error) {
     if (error instanceof ZodError) {
       return NextResponse.json({ error: error.issues }, { status: 400 });
     }
 
-    console.error(error);
+    console.error("/api/checkAnswer error:", error);
     return NextResponse.json(
       { error: "Internal server error" },
       { status: 500 }

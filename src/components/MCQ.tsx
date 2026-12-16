@@ -1,34 +1,84 @@
 "use client";
 import React from "react";
+import Link from "next/link";
 import { Game, Question } from "@prisma/client";
 import { differenceInSeconds } from "date-fns";
-import { ChevronRight, Timer } from "lucide-react";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
+import { BarChart, ChevronRight, Loader2, Timer } from "lucide-react";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "./ui/card";
 import { Button } from "./ui/button";
 import MCQCounter from "@/components/MCQCounter";
 import { useMutation } from "@tanstack/react-query";
 import axios from "axios";
 import { checkAnswerSchema, endGameSchema } from "@/schemas/form/quiz";
-import z from "zod";
+import { z } from "zod";
 import { useToast } from "@/hooks/use-toast";
-import { useRouter } from "next/navigation";
-import { formatTimeDelta, parseQuestionOptions } from "@/lib/utils";
+import { cn, formatTimeDelta, getErrorMessage, parseQuestionOptions } from "@/lib/utils";
 
 type Props = {
-  game: Game & { questions: Pick<Question, "id" | "options" | "question">[] };
+  game: Game & {
+    questions: Pick<
+      Question,
+      "id" | "options" | "question" | "isCorrect" | "userAnswer"
+    >[];
+  };
 };
 
+type CheckAnswerResponse = { isCorrect: boolean; answer: string };
+
+/** How long the right/wrong colours stay up before the next question. */
+const FEEDBACK_MS = 1200;
+
 const MCQ = ({ game }: Props) => {
-  const router = useRouter();
-  const [questionIndex, setQuestionIndex] = React.useState(0);
+  const { toast } = useToast();
+
+  // Resume at the first question that has no answer yet.
+  const [questionIndex, setQuestionIndex] = React.useState(() => {
+    const index = game.questions.findIndex((q) => q.userAnswer == null);
+    return index === -1 ? 0 : index;
+  });
   const [selectedChoice, setSelectedChoice] = React.useState<number | null>(
     null
   );
-  const [correctAnswers, setCorrectAnswer] = React.useState<number>(0);
-  const [wrongAnswers, setWrongAnswer] = React.useState<number>(0);
+  const [correctAnswers, setCorrectAnswers] = React.useState(
+    () => game.questions.filter((q) => q.isCorrect === true).length
+  );
+  const [wrongAnswers, setWrongAnswers] = React.useState(
+    () => game.questions.filter((q) => q.isCorrect === false).length
+  );
+  const [feedback, setFeedback] = React.useState<CheckAnswerResponse | null>(
+    null
+  );
   const [hasFinished, setHasFinished] = React.useState(false);
-  const [now, setNow] = React.useState(new Date());
-  const { toast } = useToast();
+  const [now, setNow] = React.useState(() => new Date());
+  const [endedAt, setEndedAt] = React.useState<Date | null>(null);
+
+  React.useEffect(() => {
+    if (hasFinished) return;
+    const interval = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(interval);
+  }, [hasFinished]);
+
+  const currentQuestion = game.questions[questionIndex];
+
+  const options = React.useMemo(() => {
+    if (!currentQuestion) return [];
+    // Drop duplicates, but keep the original spelling for display.
+    const seen = new Set<string>();
+    return parseQuestionOptions(currentQuestion.options)
+      .filter((option) => {
+        const key = option.toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .slice(0, 4);
+  }, [currentQuestion]);
 
   const { mutate: endGame } = useMutation({
     mutationFn: async () => {
@@ -38,102 +88,143 @@ const MCQ = ({ game }: Props) => {
     },
   });
 
-  React.useEffect(() => {
-    const interval = setInterval(() => {
-      if (!hasFinished) {
-        setNow(new Date());
-      }
-    }, 1000);
-    return () => {
-      clearInterval(interval);
-    };
-  }, [hasFinished]);
-
-  const currentQuestion = React.useMemo(
-    () => game.questions[questionIndex],
-    [questionIndex, game.questions]
-  );
-
-  const options = React.useMemo(() => {
-    if (!currentQuestion?.options) return [];
-    const parsed = parseQuestionOptions(currentQuestion.options);
-    const unique = Array.from(
-      new Set(parsed.map((o) => o.toLowerCase().trim()))
-    );
-    return unique.slice(0, 4);
-  }, [currentQuestion]);
-
-  // Mutation để check answer
   const { mutate: checkAnswer, isPending: isChecking } = useMutation({
-    mutationFn: async () => {
-      if (selectedChoice === null) throw new Error("No answer selected");
-
+    mutationFn: async (choice: number) => {
       const payload: z.infer<typeof checkAnswerSchema> = {
         questionId: currentQuestion.id,
-        userAnswer: options[selectedChoice],
+        userAnswer: options[choice],
       };
-
-      const response = await axios.post("/api/checkAnswer", payload);
+      const response = await axios.post<CheckAnswerResponse>(
+        "/api/checkAnswer",
+        payload
+      );
       return response.data;
     },
     onSuccess: (data) => {
+      setFeedback(data);
       if (data.isCorrect) {
-        toast({
-          title: "Correct! ✅",
-          description: "Great job!",
-        });
-        setCorrectAnswer((prev) => prev + 1);
+        setCorrectAnswers((prev) => prev + 1);
       } else {
-        toast({
-          title: "Wrong! ❌",
-          description: "Better luck next time!",
-          variant: "destructive",
-        });
-        setWrongAnswer((prev) => prev + 1);
+        setWrongAnswers((prev) => prev + 1);
       }
 
-      // Check if this was the last question
-      if (questionIndex + 1 >= game.questions.length) {
+      const isLast = questionIndex + 1 >= game.questions.length;
+      if (isLast) {
+        setEndedAt(new Date());
         endGame();
-        setTimeout(() => {
-          setHasFinished(true);
-        }, 1000);
-      } else {
-        // Move to next question
-        setTimeout(() => {
-          setQuestionIndex((prev) => prev + 1);
-          setSelectedChoice(null);
-        }, 1000);
       }
-    },
-    onError: (error: any) => {
-      console.error("Error checking answer:", error);
 
+      setTimeout(() => {
+        setFeedback(null);
+        setSelectedChoice(null);
+        if (isLast) {
+          setHasFinished(true);
+        } else {
+          setQuestionIndex((prev) => prev + 1);
+        }
+      }, FEEDBACK_MS);
+    },
+    onError: (error) => {
       toast({
-        title: "Error",
-        description:
-          error.response?.data?.error ||
-          "Failed to check answer. Please try again.",
+        title: "Could not check your answer",
+        description: getErrorMessage(error, "Please try again."),
         variant: "destructive",
       });
     },
   });
 
-  // Handle khi click Next
+  const isLocked = isChecking || feedback !== null;
+
   const handleNext = React.useCallback(() => {
+    if (isLocked) return;
     if (selectedChoice === null) {
-      toast({
-        title: "Please select an answer",
-        variant: "destructive",
-      });
+      toast({ title: "Please select an answer", variant: "destructive" });
       return;
     }
-    checkAnswer();
-  }, [checkAnswer, selectedChoice, toast]);
+    checkAnswer(selectedChoice);
+  }, [checkAnswer, isLocked, selectedChoice, toast]);
 
-  if (!currentQuestion || game.questions.length === 0) {
+  // Keyboard: 1-4 picks an option, Enter submits.
+  React.useEffect(() => {
+    if (hasFinished) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
+      const number = Number(event.key);
+      if (Number.isInteger(number) && number >= 1 && number <= options.length) {
+        if (!isLocked) setSelectedChoice(number - 1);
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        handleNext();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [handleNext, hasFinished, isLocked, options.length]);
+
+  if (hasFinished) {
+    const total = game.questions.length;
+    const accuracy = total > 0 ? Math.round((correctAnswers / total) * 100) : 0;
+
     return (
-      <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-md px-4">
+      <div className="absolute w-[90vw] max-w-[500px] -translate-x-1/2 -translate-y-1/2 top-1/2 left-1/2">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-3xl font-bold text-center">
+              Quiz Completed! 🎉
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-6 text-center">
+            <div className="flex justify-around">
+              <div>
+                <div className="text-4xl font-bold text-green-500">
+                  {correctAnswers}
+                </div>
+                <div className="text-sm text-muted-foreground">Correct</div>
+              </div>
+              <div>
+                <div className="text-4xl font-bold text-red-500">
+                  {wrongAnswers}
+                </div>
+                <div className="text-sm text-muted-foreground">Wrong</div>
+              </div>
+              <div>
+                <div className="text-4xl font-bold text-blue-500">
+                  {accuracy}%
+                </div>
+                <div className="text-sm text-muted-foreground">Accuracy</div>
+              </div>
+            </div>
+
+            <div>
+              <div className="text-sm text-muted-foreground">Completed in</div>
+              <div className="text-2xl font-semibold text-purple-500">
+                {formatTimeDelta(
+                  differenceInSeconds(endedAt ?? now, game.timeStarted)
+                )}{" "}
+                ⏱️
+              </div>
+            </div>
+
+            <div className="flex flex-wrap justify-center gap-3">
+              <Button asChild>
+                <Link href={`/statistics/${game.id}`}>
+                  <BarChart className="w-4 h-4" />
+                  View Statistics
+                </Link>
+              </Button>
+              <Button asChild variant="outline">
+                <Link href="/quiz">Play Again</Link>
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (!currentQuestion) {
+    return (
+      <div className="absolute w-full max-w-md px-4 -translate-x-1/2 -translate-y-1/2 top-1/2 left-1/2">
         <Card>
           <CardHeader>
             <CardTitle>Quiz not available</CardTitle>
@@ -142,94 +233,43 @@ const MCQ = ({ game }: Props) => {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <Button onClick={() => router.push("/quiz")}>Create a Quiz</Button>
+            <Button asChild>
+              <Link href="/quiz">Create a Quiz</Link>
+            </Button>
           </CardContent>
         </Card>
       </div>
     );
   }
 
-  // Show completion screen
-  if (hasFinished) {
-    const accuracy = Math.round((correctAnswers / game.questions.length) * 100);
-
-    return (
-      <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2">
-        <Card className="w-[500px]">
-          <CardHeader>
-            <CardTitle className="text-3xl text-center font-bold">
-              Quiz Completed! 🎉
-            </CardTitle>
-            <CardDescription className="text-center text-lg mt-6">
-              <div className="space-y-6">
-                <div className="flex justify-around">
-                  <div>
-                    <div className="text-4xl font-bold text-green-500">
-                      {correctAnswers}
-                    </div>
-                    <div className="text-sm text-muted-foreground">Correct</div>
-                  </div>
-                  <div>
-                    <div className="text-4xl font-bold text-red-500">
-                      {wrongAnswers}
-                    </div>
-                    <div className="text-sm text-muted-foreground">Wrong</div>
-                  </div>
-                  <div>
-                    <div className="text-4xl font-bold text-blue-500">
-                      {accuracy}%
-                    </div>
-                    <div className="text-sm text-muted-foreground">
-                      Accuracy
-                    </div>
-                  </div>
-                </div>
-
-                <div className="text-center mt-4">
-                  <div className="text-sm text-muted-foreground">
-                    Completed in
-                  </div>
-                  <div className="text-2xl font-semibold text-purple-500">
-                    {formatTimeDelta(
-                      differenceInSeconds(now, game.timeStarted)
-                    )}
-                    ⏱️
-                  </div>
-                </div>
-
-                <div className="flex gap-3 justify-center mt-6">
-                  <Button
-                    onClick={() => router.push("/history")}
-                    variant="outline"
-                  >
-                    View History
-                  </Button>
-                  <Button onClick={() => router.push("/quiz")}>
-                    Play Again
-                  </Button>
-                </div>
-              </div>
-            </CardDescription>
-          </CardHeader>
-        </Card>
-      </div>
-    );
-  }
+  const optionVariant = (index: number) => {
+    if (feedback) {
+      const isAnswer =
+        options[index].toLowerCase() === feedback.answer.toLowerCase();
+      if (isAnswer)
+        return "bg-green-600 text-white hover:bg-green-600 disabled:opacity-100";
+      if (index === selectedChoice)
+        return "bg-red-600 text-white hover:bg-red-600 disabled:opacity-100";
+    }
+    return "";
+  };
 
   return (
-    <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 md:w-[80vw] max-w-4xl w-[90vw]">
+    <div className="absolute -translate-x-1/2 -translate-y-1/2 top-1/2 left-1/2 md:w-[80vw] max-w-4xl w-[90vw]">
       {/* Header */}
       <div className="flex flex-row justify-between">
         <div className="flex flex-col">
           <p>
-            <span className="text-slate-400 mr-2">Topic</span>
+            <span className="mr-2 text-slate-400">Topic</span>
             <span className="px-2 py-1 text-white rounded-lg bg-slate-800">
               {game.topic}
             </span>
           </p>
           <div className="flex self-start mt-3 text-slate-400">
             <Timer className="mr-2" />
-            {formatTimeDelta(differenceInSeconds(now, game.timeStarted))}
+            <span suppressHydrationWarning>
+              {formatTimeDelta(differenceInSeconds(now, game.timeStarted))}
+            </span>
           </div>
         </div>
         <MCQCounter
@@ -238,10 +278,10 @@ const MCQ = ({ game }: Props) => {
         />
       </div>
 
-      {/* Question Card */}
+      {/* Question */}
       <Card className="w-full mt-4">
         <CardHeader className="flex flex-row items-center">
-          <CardTitle className="mr-5 text-center divide-y divide-zinc-800/50">
+          <CardTitle className="mr-5 text-center divide-y divide-zinc-600/50">
             <div>{questionIndex + 1}</div>
             <div className="text-base text-slate-400">
               {game.questions.length}
@@ -261,10 +301,13 @@ const MCQ = ({ game }: Props) => {
           options.map((option, index) => (
             <Button
               key={`${currentQuestion.id}-${index}`}
-              className="justify-start py-8 w-full mb-4 cursor-pointer"
+              className={cn(
+                "justify-start w-full h-auto py-4 mb-4 whitespace-normal cursor-pointer",
+                optionVariant(index)
+              )}
               variant={selectedChoice === index ? "default" : "secondary"}
               onClick={() => setSelectedChoice(index)}
-              disabled={isChecking}
+              disabled={isLocked}
             >
               <div className="flex items-center justify-start">
                 <div className="p-2 px-3 mr-5 border rounded-md">
@@ -276,19 +319,22 @@ const MCQ = ({ game }: Props) => {
           ))
         )}
 
-        {/* Next Button */}
         <Button
           onClick={handleNext}
-          disabled={isChecking || selectedChoice === null}
+          disabled={isLocked || selectedChoice === null}
           className="mt-2"
         >
+          {isChecking && <Loader2 className="w-4 h-4 animate-spin" />}
           {isChecking
             ? "Checking..."
             : questionIndex + 1 === game.questions.length
               ? "Finish"
-              : "Next"}{" "}
-          <ChevronRight className="w-4 h-4 ml-2" />
+              : "Next"}
+          <ChevronRight className="w-4 h-4" />
         </Button>
+        <p className="hidden mt-3 text-xs text-muted-foreground md:block">
+          Tip: press 1–{options.length || 4} to choose, Enter to submit.
+        </p>
       </div>
     </div>
   );

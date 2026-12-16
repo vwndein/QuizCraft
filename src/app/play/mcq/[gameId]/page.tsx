@@ -1,37 +1,25 @@
-// app/play/mcq/[gameId]/page.tsx
-import { redirect } from "next/navigation";
-import { getAuthSession } from "@/lib/nextauth";
-import { prisma } from "@/lib/db";
 import MCQ from "@/components/MCQ";
+import { loadPlayableGame } from "@/lib/load-game";
+
+export const metadata = {
+  title: "Multiple Choice - QuizCraft",
+};
 
 const MCQPage = async ({ params }: { params: Promise<{ gameId: string }> }) => {
-  const { gameId } = await params; // ← await params
+  const { gameId } = await params;
 
-  const session = await getAuthSession();
-  if (!session?.user) {
-    redirect("/");
-  }
+  const game = await loadPlayableGame(gameId, "mcq");
 
-  const game = await prisma.game.findUnique({
-    where: {
-      id: gameId,
-    },
-    include: {
-      questions: {
-        select: {
-          id: true,
-          question: true,
-          options: true,
-        },
-      },
-    },
-  });
+  // Never send the correct answers to the browser for multiple choice.
+  const questions = game.questions.map((q) => ({
+    id: q.id,
+    question: q.question,
+    options: q.options,
+    userAnswer: q.userAnswer,
+    isCorrect: q.isCorrect,
+  }));
 
-  if (!game || game.gameType !== "mcq" || game.questions.length === 0) {
-    redirect("/quiz");
-  }
-
-  return <MCQ game={game} />;
+  return <MCQ game={{ ...game, questions }} />;
 };
 
 export default MCQPage;

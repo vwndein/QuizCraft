@@ -8,20 +8,24 @@ type Props = {
 };
 
 const UserAvatar = ({ user }: Props) => {
+  const initial = user.name?.trim().charAt(0).toUpperCase() || "?";
+
   return (
     <Avatar>
       {user.image ? (
         <div className="relative w-full h-full aspect-square">
           <Image
             fill
+            sizes="40px"
             src={user.image}
-            alt="profile image"
+            alt={user.name ? `${user.name}'s profile picture` : "Profile picture"}
             referrerPolicy="no-referrer"
           />
         </div>
       ) : (
         <AvatarFallback>
-          <span className="sr-only">{user?.name}</span>
+          <span aria-hidden>{initial}</span>
+          <span className="sr-only">{user.name}</span>
         </AvatarFallback>
       )}
     </Avatar>
