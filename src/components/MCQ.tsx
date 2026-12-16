@@ -18,15 +18,27 @@ import axios from "axios";
 import { checkAnswerSchema, endGameSchema } from "@/schemas/form/quiz";
 import { z } from "zod";
 import { useToast } from "@/hooks/use-toast";
-import { cn, formatTimeDelta, getErrorMessage, parseQuestionOptions } from "@/lib/utils";
+import {
+  cn,
+  formatTimeDelta,
+  getErrorMessage,
+  parseQuestionOptions,
+} from "@/lib/utils";
+import { gradeMcq } from "@/lib/grading";
+import GuestResultActions from "./GuestResultActions";
 
 type Props = {
-  game: Game & {
-    questions: Pick<
+  game: Pick<Game, "id" | "topic" | "timeStarted"> & {
+    questions: (Pick<
       Question,
       "id" | "options" | "question" | "isCorrect" | "userAnswer"
-    >[];
+    > & {
+      /** Only sent in guest mode, where answers are checked in the browser. */
+      answer?: string;
+    })[];
   };
+  /** Guest mode: nothing is saved, and answers are checked locally. */
+  guest?: { onPlayAgain: () => void };
 };
 
 type CheckAnswerResponse = { isCorrect: boolean; answer: string };
@@ -34,7 +46,7 @@ type CheckAnswerResponse = { isCorrect: boolean; answer: string };
 /** How long the right/wrong colours stay up before the next question. */
 const FEEDBACK_MS = 1200;
 
-const MCQ = ({ game }: Props) => {
+const MCQ = ({ game, guest }: Props) => {
   const { toast } = useToast();
 
   // Resume at the first question that has no answer yet.
@@ -89,7 +101,11 @@ const MCQ = ({ game }: Props) => {
   });
 
   const { mutate: checkAnswer, isPending: isChecking } = useMutation({
-    mutationFn: async (choice: number) => {
+    mutationFn: async (choice: number): Promise<CheckAnswerResponse> => {
+      if (guest) {
+        const answer = currentQuestion.answer ?? "";
+        return { isCorrect: gradeMcq(answer, options[choice]), answer };
+      }
       const payload: z.infer<typeof checkAnswerSchema> = {
         questionId: currentQuestion.id,
         userAnswer: options[choice],
@@ -111,7 +127,7 @@ const MCQ = ({ game }: Props) => {
       const isLast = questionIndex + 1 >= game.questions.length;
       if (isLast) {
         setEndedAt(new Date());
-        endGame();
+        if (!guest) endGame();
       }
 
       setTimeout(() => {
@@ -166,7 +182,7 @@ const MCQ = ({ game }: Props) => {
     const accuracy = total > 0 ? Math.round((correctAnswers / total) * 100) : 0;
 
     return (
-      <div className="absolute w-[90vw] max-w-[500px] -translate-x-1/2 -translate-y-1/2 top-1/2 left-1/2">
+      <div className="m-auto py-8 w-[90vw] max-w-[500px]">
         <Card>
           <CardHeader>
             <CardTitle className="text-3xl font-bold text-center">
@@ -205,17 +221,21 @@ const MCQ = ({ game }: Props) => {
               </div>
             </div>
 
-            <div className="flex flex-wrap justify-center gap-3">
-              <Button asChild>
-                <Link href={`/statistics/${game.id}`}>
-                  <BarChart className="w-4 h-4" />
-                  View Statistics
-                </Link>
-              </Button>
-              <Button asChild variant="outline">
-                <Link href="/quiz">Play Again</Link>
-              </Button>
-            </div>
+            {guest ? (
+              <GuestResultActions onPlayAgain={guest.onPlayAgain} />
+            ) : (
+              <div className="flex flex-wrap justify-center gap-3">
+                <Button asChild>
+                  <Link href={`/statistics/${game.id}`}>
+                    <BarChart className="w-4 h-4" />
+                    View Statistics
+                  </Link>
+                </Button>
+                <Button asChild variant="outline">
+                  <Link href="/quiz">Play Again</Link>
+                </Button>
+              </div>
+            )}
           </CardContent>
         </Card>
       </div>
@@ -224,7 +244,7 @@ const MCQ = ({ game }: Props) => {
 
   if (!currentQuestion) {
     return (
-      <div className="absolute w-full max-w-md px-4 -translate-x-1/2 -translate-y-1/2 top-1/2 left-1/2">
+      <div className="m-auto py-8 w-full max-w-md px-4">
         <Card>
           <CardHeader>
             <CardTitle>Quiz not available</CardTitle>
@@ -255,7 +275,7 @@ const MCQ = ({ game }: Props) => {
   };
 
   return (
-    <div className="absolute -translate-x-1/2 -translate-y-1/2 top-1/2 left-1/2 md:w-[80vw] max-w-4xl w-[90vw]">
+    <div className="m-auto py-8 md:w-[80vw] max-w-4xl w-[90vw]">
       {/* Header */}
       <div className="flex flex-row justify-between">
         <div className="flex flex-col">

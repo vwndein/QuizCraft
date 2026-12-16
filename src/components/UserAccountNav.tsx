@@ -10,15 +10,26 @@ import {
 } from "./ui/dropdown-menu";
 import Link from "next/link";
 import { signOut } from "next-auth/react";
-import { History, LayoutDashboard, LogOut, PlusCircle } from "lucide-react";
+import {
+  History,
+  LayoutDashboard,
+  LogOut,
+  PlusCircle,
+  Trash2,
+} from "lucide-react";
 import UserAvatar from "./UserAvatar";
+import DeleteAccountDialog from "./DeleteAccountDialog";
 
 type Props = {
   user: Pick<User, "name" | "email" | "image">;
 };
 
 const UserAccountNav = ({ user }: Props) => {
+  // The dialog lives outside the menu so it stays open after the menu closes.
+  const [deleteOpen, setDeleteOpen] = React.useState(false);
+
   return (
+    <>
     <DropdownMenu>
       <DropdownMenuTrigger className="rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <UserAvatar user={user} />
@@ -64,8 +75,18 @@ const UserAccountNav = ({ user }: Props) => {
           <LogOut className="w-4 h-4" />
           Sign Out
         </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onSelect={() => setDeleteOpen(true)}
+          className="cursor-pointer text-muted-foreground focus:text-red-600"
+        >
+          <Trash2 className="w-4 h-4" />
+          Delete account
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+    <DeleteAccountDialog open={deleteOpen} onOpenChange={setDeleteOpen} />
+    </>
   );
 };
 

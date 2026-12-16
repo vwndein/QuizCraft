@@ -40,6 +40,8 @@ const DashboardPage = async () => {
   });
 
 
+  const displayName = session.user.name?.trim();
+
   const recentGames = games.map((game) => ({
     ...game,
     stats: getGameStats(game),
@@ -47,8 +49,16 @@ const DashboardPage = async () => {
 
   return (
     <main className="p-8 mx-auto max-w-7xl">
-      <div className="flex items-center">
-        <h2 className="mr-2 text-3xl font-bold tracking-tight">Dashboard</h2>
+      <div>
+        <h1 className="text-3xl font-bold tracking-tight">
+          {totalCount > 0 ? "Welcome back" : "Welcome"}
+          {displayName ? `, ${displayName}` : ""}! 👋
+        </h1>
+        <p className="mt-1 text-muted-foreground">
+          {totalCount > 0
+            ? "Ready for another quiz? Pick up where you left off or try something new."
+            : "Let's create your first quiz. Pick any topic to get started."}
+        </p>
       </div>
       <div className="grid gap-4 mt-4 md:grid-cols-2">
         <QuizMeCard />

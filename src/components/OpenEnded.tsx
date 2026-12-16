@@ -20,19 +20,23 @@ import axios from "axios";
 import { useToast } from "@/hooks/use-toast";
 import OpenEndedPercentage from "./OpenEndedPercentage";
 import { buildBlankTemplate, fillBlankTemplate } from "@/lib/blanks";
+import { gradeOpenEnded } from "@/lib/grading";
+import GuestResultActions from "./GuestResultActions";
 
 type Props = {
-  game: Game & {
+  game: Pick<Game, "id" | "topic" | "timeStarted"> & {
     questions: Pick<
       Question,
       "id" | "question" | "answer" | "userAnswer" | "percentageCorrect"
     >[];
   };
+  /** Guest mode: nothing is saved, and answers are checked locally. */
+  guest?: { onPlayAgain: () => void };
 };
 
 type CheckAnswerResponse = { percentageSimilar: number; answer: string };
 
-const OpenEnded = ({ game }: Props) => {
+const OpenEnded = ({ game, guest }: Props) => {
   const { toast } = useToast();
   const [hasEnded, setHasEnded] = React.useState(false);
   const [questionIndex, setQuestionIndex] = React.useState(() => {
@@ -70,10 +74,18 @@ const OpenEnded = ({ game }: Props) => {
   });
 
   const { mutate: checkAnswer, isPending: isChecking } = useMutation({
-    mutationFn: async (blanks: string[]) => {
+    mutationFn: async (blanks: string[]): Promise<CheckAnswerResponse> => {
+      const userAnswer = fillBlankTemplate(parts, blanks);
+      if (guest) {
+        const answer = currentQuestion.answer;
+        return {
+          percentageSimilar: gradeOpenEnded(answer, userAnswer, blanks),
+          answer,
+        };
+      }
       const payload: z.infer<typeof checkAnswerSchema> = {
         questionId: currentQuestion.id,
-        userAnswer: fillBlankTemplate(parts, blanks),
+        userAnswer,
         blanks: blanks.map((b) => b.trim()),
       };
       const response = await axios.post<CheckAnswerResponse>(
@@ -116,7 +128,7 @@ const OpenEnded = ({ game }: Props) => {
         setBlankValues([]);
         if (questionIndex === game.questions.length - 1) {
           setEndedAt(new Date());
-          endGame();
+          if (!guest) endGame();
           setHasEnded(true);
           return;
         }
@@ -137,6 +149,7 @@ const OpenEnded = ({ game }: Props) => {
     currentQuestion,
     endGame,
     game.questions.length,
+    guest,
     hasEnded,
     isChecking,
     questionIndex,
@@ -156,25 +169,36 @@ const OpenEnded = ({ game }: Props) => {
 
   if (hasEnded) {
     return (
-      <div className="absolute flex flex-col justify-center -translate-x-1/2 -translate-y-1/2 top-1/2 left-1/2">
-        <div className="px-4 py-2 mt-2 font-semibold text-white bg-green-500 rounded-md whitespace-nowrap">
+      <div className="flex flex-col justify-center max-w-lg py-8 m-auto">
+        <div className="px-4 py-2 mt-2 font-semibold text-white bg-green-500 rounded-md text-center">
           You completed in{" "}
           {formatTimeDelta(differenceInSeconds(endedAt ?? now, game.timeStarted))}{" "}
           with an average score of {averagePercentage}%
         </div>
-        <Link
-          href={`/statistics/${game.id}`}
-          className={cn(buttonVariants({ size: "lg" }), "mt-2")}
-        >
-          View Statistics
-          <BarChart className="w-4 h-4 ml-2" />
-        </Link>
-        <Link
-          href="/quiz"
-          className={cn(buttonVariants({ size: "lg", variant: "outline" }), "mt-2")}
-        >
-          Play Again
-        </Link>
+        {guest ? (
+          <div className="mt-4">
+            <GuestResultActions onPlayAgain={guest.onPlayAgain} />
+          </div>
+        ) : (
+          <>
+            <Link
+              href={`/statistics/${game.id}`}
+              className={cn(buttonVariants({ size: "lg" }), "mt-2")}
+            >
+              View Statistics
+              <BarChart className="w-4 h-4 ml-2" />
+            </Link>
+            <Link
+              href="/quiz"
+              className={cn(
+                buttonVariants({ size: "lg", variant: "outline" }),
+                "mt-2"
+              )}
+            >
+              Play Again
+            </Link>
+          </>
+        )}
       </div>
     );
   }
@@ -182,7 +206,7 @@ const OpenEnded = ({ game }: Props) => {
   if (!currentQuestion) return null;
 
   return (
-    <div className="absolute -translate-x-1/2 -translate-y-1/2 md:w-[80vw] max-w-4xl w-[90vw] top-1/2 left-1/2">
+    <div className="m-auto py-8 md:w-[80vw] max-w-4xl w-[90vw]">
       <div className="flex flex-row justify-between">
         <div className="flex flex-col">
           <p>

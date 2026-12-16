@@ -30,6 +30,7 @@ import { useRouter } from "next/navigation";
 import type { GameType } from "@prisma/client";
 import { useToast } from "@/hooks/use-toast";
 import { getErrorMessage } from "@/lib/utils";
+import { GUEST_MAX_QUESTIONS, GuestQuestion } from "@/lib/guest";
 
 type InputType = z.infer<typeof quizCreationSchema>;
 
@@ -41,20 +42,32 @@ type Props = {
     type: GameType;
     amount: number;
   } | null;
+  /** Guest mode: generate without saving and hand the questions back. */
+  onGuestQuiz?: (input: InputType, questions: GuestQuestion[]) => void;
 };
 
 const QuizCreation = ({
   fromQuizMe = false,
   initialTopic,
   suggestedDefaults,
+  onGuestQuiz,
 }: Props) => {
+  const isGuest = onGuestQuiz != null;
+  const maxQuestions = isGuest ? GUEST_MAX_QUESTIONS : 10;
   const router = useRouter();
   const { toast } = useToast();
 
   const { mutate, isPending } = useMutation({
     mutationFn: async (input: InputType) => {
+      if (isGuest) {
+        const res = await axios.post<{ questions: GuestQuestion[] }>(
+          "/api/questions",
+          input
+        );
+        return { questions: res.data.questions, gameId: null };
+      }
       const res = await axios.post<{ gameId: string }>("/api/game", input);
-      return res.data;
+      return { gameId: res.data.gameId, questions: null };
     },
   });
 
@@ -75,7 +88,11 @@ const QuizCreation = ({
 
   function onSubmit(input: InputType) {
     mutate(input, {
-      onSuccess: ({ gameId }) => {
+      onSuccess: ({ gameId, questions }) => {
+        if (questions) {
+          onGuestQuiz?.(input, questions);
+          return;
+        }
         setIsRedirecting(true);
         router.push(
           input.type === "open_ended"
@@ -96,15 +113,16 @@ const QuizCreation = ({
     });
   }
 
-  const description =
-    fromQuizMe && suggestedDefaults
+  const description = isGuest
+    ? `Guest mode: up to ${GUEST_MAX_QUESTIONS} questions, results are not saved`
+    : fromQuizMe && suggestedDefaults
       ? `Suggested from your history: ${suggestedDefaults.topic}`
       : fromQuizMe
         ? "No quiz history yet — choose a topic to get started"
         : "Choose a topic";
 
   return (
-    <div className="absolute w-[90vw] max-w-md -translate-x-1/2 -translate-y-1/2 top-1/2 left-1/2">
+    <div className="m-auto py-8 w-[90vw] max-w-md">
       <Card>
         <CardHeader>
           <CardTitle className="text-2xl font-bold">Quiz Creation</CardTitle>
@@ -143,14 +161,14 @@ const QuizCreation = ({
                       <Input
                         type="number"
                         min={1}
-                        max={10}
+                        max={maxQuestions}
                         disabled={isBusy}
                         {...field}
                         value={Number.isNaN(field.value) ? "" : field.value}
                         onChange={(e) => field.onChange(e.target.valueAsNumber)}
                       />
                     </FormControl>
-                    <FormDescription>Between 1 and 10</FormDescription>
+                    <FormDescription>Between 1 and {maxQuestions}</FormDescription>
                     <FormMessage />
                   </FormItem>
                 )}

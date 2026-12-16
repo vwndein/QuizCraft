@@ -3,11 +3,11 @@ import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { checkAnswerSchema } from "@/schemas/form/quiz";
 import { getAuthSession } from "@/lib/nextauth";
-import { calculateSimilarity, isSameAnswer } from "@/lib/similarity";
-import { buildBlankTemplate } from "@/lib/blanks";
-
-/** An open-ended answer counts as correct from this score up. */
-const OPEN_ENDED_PASS_MARK = 80;
+import {
+  gradeMcq,
+  gradeOpenEnded,
+  OPEN_ENDED_PASS_MARK,
+} from "@/lib/grading";
 
 export async function POST(req: Request) {
   try {
@@ -41,7 +41,7 @@ export async function POST(req: Request) {
         });
       }
 
-      const isCorrect = isSameAnswer(question.answer, userAnswer);
+      const isCorrect = gradeMcq(question.answer, userAnswer);
 
       await prisma.question.update({
         where: { id: questionId },
@@ -59,23 +59,11 @@ export async function POST(req: Request) {
       });
     }
 
-    // Grade each blank against the word it hides when we can; otherwise fall
-    // back to comparing the whole sentence. Grading the whole sentence would
-    // give a high score even with every blank left empty.
-    const expectedBlanks = buildBlankTemplate(question.answer).flatMap((p) =>
-      p.type === "blank" ? [p.answer] : []
+    const percentageSimilar = gradeOpenEnded(
+      question.answer,
+      userAnswer,
+      blanks
     );
-    let percentageSimilar: number;
-    if (blanks && blanks.length === expectedBlanks.length && blanks.length > 0) {
-      const scores = expectedBlanks.map((expected, i) =>
-        calculateSimilarity(blanks[i], expected)
-      );
-      percentageSimilar = Math.round(
-        scores.reduce((sum, s) => sum + s, 0) / scores.length
-      );
-    } else {
-      percentageSimilar = calculateSimilarity(userAnswer, question.answer);
-    }
 
     await prisma.question.update({
       where: { id: questionId },

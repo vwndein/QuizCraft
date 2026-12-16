@@ -10,7 +10,10 @@ Generate AI-powered quizzes on any topic, play them, and track your progress.
 - **History** of every quiz, with the option to continue an unfinished one.
 - **Statistics** for each quiz: score, time taken and every question with your
   answer next to the correct one.
-- Google sign-in (NextAuth), light and dark themes.
+- **Guest mode** at `/try`: play a quiz (up to 5 questions) without an
+  account. Nothing is saved, and guests are rate limited per IP address.
+- Google sign-in (NextAuth), account deletion from the account menu, light and
+  dark themes, Terms and Privacy pages.
 
 Built with Next.js 16 (App Router), React 19, Prisma + PostgreSQL, Tailwind CSS
 3 and shadcn/ui.
